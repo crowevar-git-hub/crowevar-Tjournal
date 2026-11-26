@@ -1,4 +1,4 @@
-﻿import SystemGuardian from './SystemGuardian';
+import SystemGuardian from './SystemGuardian';
 import CertificateShowcase from './CertificateShowcase';
 import React, { useState, useMemo, useEffect } from 'react';
 import {
@@ -690,7 +690,7 @@ return () => window.removeEventListener('crowevar-rbac-change', handleRbacChange
   const handleExportLedgerCSV = () => {
     const list = getExportTargetTrades();
     if (list.length === 0) {
-      showToast('âš ï¸ No trades in the current view to export.');
+      showToast('⚠ ï¸ No trades in the current view to export.');
       return;
     }
 
@@ -803,13 +803,13 @@ return () => window.removeEventListener('crowevar-rbac-change', handleRbacChange
     link.click();
     document.body.removeChild(link);
     URL.revokeObjectURL(url);
-    showToast(`ðŸ“„ Exported ${list.length} trades (with notes & screenshot data) to CSV!`);
+    showToast(`ðŸ"„ Exported ${list.length} trades (with notes & screenshot data) to CSV!`);
   };
 
   const handleExportLedgerHTML = () => {
     const list = getExportTargetTrades();
     if (list.length === 0) {
-      showToast('âš ï¸ No trades in the current view to export.');
+      showToast('⚠ ï¸ No trades in the current view to export.');
       return;
     }
 
@@ -826,7 +826,7 @@ return () => window.removeEventListener('crowevar-rbac-change', handleRbacChange
     const grossProf = closed.reduce((s, t) => s + (Number(t.profit) || 0), 0);
     const grossLoss = closed.reduce((s, t) => s + (Number(t.loss) || 0), 0);
     const netPnl = grossProf - grossLoss;
-    const pf = grossLoss > 0 ? (grossProf / grossLoss).toFixed(2) : grossProf > 0 ? 'âˆž' : '0.00';
+    const pf = grossLoss > 0 ? (grossProf / grossLoss).toFixed(2) : grossProf > 0 ? '∞' : '0.00';
     const totalPhotos = list.reduce((s, t) => s + ((t.screenshots || []).length || 0), 0);
 
     const rowsHtml = list
@@ -845,10 +845,10 @@ return () => window.removeEventListener('crowevar-rbac-change', handleRbacChange
         const shots = Array.isArray(t.screenshots) ? t.screenshots : [];
         const statusBadge =
           t.status === 'W'
-            ? '<span class="badge won">âœ“ Won</span>'
+            ? '<span class="badge won">✓ Won</span>'
             : t.status === 'L'
-            ? '<span class="badge lost">âœ• Lost</span>'
-            : '<span class="badge open">â—‰ Open</span>';
+            ? '<span class="badge lost">✕ Lost</span>'
+            : '<span class="badge open">◉ Open</span>';
 
         const shotsHtml =
           shots.length > 0
@@ -881,7 +881,7 @@ return () => window.removeEventListener('crowevar-rbac-change', handleRbacChange
               <span class="side ${t.side === 'Buy' ? 'buy' : 'sell'}">${escHtml(t.side)} (${escHtml(
           t.lots ?? 1
         )} Lot)</span>
-              <span class="stage-pill">${escHtml(t.stage)} â€¢ Acct #${escHtml(t.accountNumber)}</span>
+              <span class="stage-pill">${escHtml(t.stage)} • Acct #${escHtml(t.accountNumber)}</span>
             </div>
             <div class="trade-pnl">
               ${statusBadge}
@@ -963,10 +963,10 @@ return () => window.removeEventListener('crowevar-rbac-change', handleRbacChange
   <div class="container">
     <div class="top-header">
       <div class="brand">
-        <h1>TRADE<span>ATLAS</span> â€” CROWEVAR</h1>
+        <h1>TRADE<span>ATLAS</span> — CROWEVAR</h1>
         <p>Execution Journal &amp; Trade Ledger Complete Export (${escHtml(
           ledgerExportScope === 'ALL' ? 'All Stages & Accounts' : activeContext
-        )}) â€¢ Generated ${new Date().toLocaleString()}</p>
+        )}) • Generated ${new Date().toLocaleString()}</p>
       </div>
     </div>
     <div class="kpi-grid">
@@ -997,7 +997,7 @@ return () => window.removeEventListener('crowevar-rbac-change', handleRbacChange
     link.click();
     document.body.removeChild(link);
     URL.revokeObjectURL(url);
-    showToast(`ðŸŒ Exported ${list.length} trades with embedded screenshots & notes to HTML!`);
+    showToast(`🌐 Exported ${list.length} trades with embedded screenshots & notes to HTML!`);
   };
 
   // ============================================================================
@@ -1029,18 +1029,81 @@ return () => window.removeEventListener('crowevar-rbac-change', handleRbacChange
   });
 
   const [cloudStatus, setCloudStatus] = useState('Idle');
+  const [cloudLastError, setCloudLastError] = useState('');
   const [lastSyncedAt, setLastSyncedAt] = useState('');
   const [cloudInitialLoaded, setCloudInitialLoaded] = useState(false);
   const isPullingFromCloudRef = React.useRef(false);
+  const storageBucketFailedRef = React.useRef(false);
 
-  // Compress large Base64 screenshots so POST payloads to Supabase stay fast & under size limits
-  const compressDataUrl = (dataUrl, maxWidth = 1280, quality = 0.76) =>
+  // Promise wrapper for IndexedDB so cloud sync NEVER runs against stripped localStorage data
+  const readIdbTradesAsync = () =>
     new Promise((resolve) => {
-      if (!dataUrl || typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/') || dataUrl.length < 90000) {
-        resolve(dataUrl || '');
+      try {
+        const req = indexedDB.open(IDB_NAME, 1);
+        req.onupgradeneeded = (e) => {
+          const db = e.target.result;
+          if (!db.objectStoreNames.contains(IDB_STORE)) {
+            db.createObjectStore(IDB_STORE);
+          }
+        };
+        req.onsuccess = (e) => {
+          try {
+            const db = e.target.result;
+            const tx = db.transaction(IDB_STORE, 'readonly');
+            const getReq = tx.objectStore(IDB_STORE).get(TRADES_KEY);
+            getReq.onsuccess = () => resolve(Array.isArray(getReq.result) ? getReq.result : []);
+            getReq.onerror = () => resolve([]);
+          } catch {
+            resolve([]);
+          }
+        };
+        req.onerror = () => resolve([]);
+      } catch {
+        resolve([]);
+      }
+    });
+
+  const isUsablePhotoUrl = (u) => {
+    if (!u || typeof u !== 'string') return false;
+    const trimmed = u.trim();
+    if (!trimmed) return false;
+    if (trimmed.startsWith('blob:')) return false;
+    return trimmed.startsWith('https://') || trimmed.startsWith('http://') || trimmed.startsWith('data:image/');
+  };
+
+  const quickHashString = (str) => {
+    let h = 2166136261;
+    const step = Math.max(1, Math.floor(str.length / 4096));
+    for (let i = 0; i < str.length; i += step) {
+      h ^= str.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return (h >>> 0).toString(16);
+  };
+
+  const buildSupabaseHeaders = (cleanKey, { includePrefer = false, omitBearer = false, contentType = 'application/json' } = {}) => {
+    const hdrs = { apikey: cleanKey, Accept: 'application/json' };
+    if (contentType) hdrs['Content-Type'] = contentType;
+    if (!omitBearer && !cleanKey.startsWith('sb_publishable_')) {
+      hdrs.Authorization = `Bearer ${cleanKey}`;
+    } else if (!omitBearer && cleanKey.startsWith('sb_publishable_')) {
+      hdrs.Authorization = `Bearer ${cleanKey}`;
+    }
+    if (includePrefer) {
+      hdrs.Prefer = 'resolution=merge-duplicates,return=minimal';
+    }
+    return hdrs;
+  };
+
+  // Compress image to JPEG Data URL + Blob for fast Storage upload or compact fallback
+  const compressImageToBlobAndDataUrl = (sourceUrl, maxWidth = 1440, quality = 0.80) =>
+    new Promise((resolve) => {
+      if (!sourceUrl || typeof sourceUrl !== 'string') {
+        resolve({ dataUrl: '', blob: null });
         return;
       }
       const img = new Image();
+      img.crossOrigin = 'anonymous';
       img.onload = () => {
         try {
           let w = img.width || 1280;
@@ -1054,34 +1117,135 @@ return () => window.removeEventListener('crowevar-rbac-change', handleRbacChange
           canvas.height = h;
           const ctx = canvas.getContext('2d');
           ctx.drawImage(img, 0, 0, w, h);
-          const compressed = canvas.toDataURL('image/jpeg', quality);
-          resolve(compressed.length < dataUrl.length ? compressed : dataUrl);
-        } catch (e) {
-          resolve(dataUrl);
+          const dataUrl = canvas.toDataURL('image/jpeg', quality);
+          canvas.toBlob(
+            (blob) => resolve({ dataUrl, blob }),
+            'image/jpeg',
+            quality
+          );
+        } catch {
+          resolve({ dataUrl: sourceUrl, blob: null });
         }
       };
-      img.onerror = () => resolve(dataUrl);
-      img.src = dataUrl;
+      img.onerror = () => resolve({ dataUrl: sourceUrl.startsWith('blob:') ? '' : sourceUrl, blob: null });
+      img.src = sourceUrl;
     });
 
-  const prepareTradesForCloud = async (tradesList) => {
-    const clean = (tradesList || []).filter((t) => !isPhantomMockTrade(t));
-    return Promise.all(
-      clean.map(async (t) => {
-        if (!Array.isArray(t.screenshots) || t.screenshots.length === 0) return t;
-        const compressedShots = await Promise.all(
-          t.screenshots.map(async (s) => {
-            if (!s || !s.url) return s;
-            const newUrl = await compressDataUrl(s.url, 1280, 0.76);
-            return { ...s, url: newUrl };
-          })
-        );
-        return { ...t, screenshots: compressedShots };
-      })
-    );
+  // Upload a trade screenshot to Supabase Storage (bucket: trade-photos) and return permanent public URL
+  const uploadPhotoToSupabaseStorage = async (sourceUrl, cleanUrl, cleanKey, pathPrefix) => {
+    if (!sourceUrl || typeof sourceUrl !== 'string') return '';
+    const trimmed = sourceUrl.trim();
+    if (trimmed.startsWith('https://') && trimmed.includes('/storage/v1/object/public/')) {
+      return trimmed;
+    }
+
+    const { dataUrl, blob } = await compressImageToBlobAndDataUrl(trimmed, 1440, 0.80);
+    if (!dataUrl) return '';
+
+    if (storageBucketFailedRef.current || !blob) {
+      return dataUrl;
+    }
+
+    const hash = quickHashString(dataUrl);
+    const safePrefix = String(pathPrefix || 'shot').replace(/[^a-zA-Z0-9_-]/g, '');
+    const objectPath = `trades/${safePrefix}_${hash}.jpg`;
+    const uploadEndpoint = `${cleanUrl}/storage/v1/object/trade-photos/${objectPath}`;
+    const publicUrl = `${cleanUrl}/storage/v1/object/public/trade-photos/${objectPath}`;
+
+    const doUpload = (omitBearer) => {
+      const headers = {
+        apikey: cleanKey,
+        'Content-Type': 'image/jpeg',
+        'x-upsert': 'true'
+      };
+      if (!omitBearer) headers.Authorization = `Bearer ${cleanKey}`;
+      return fetch(uploadEndpoint, { method: 'POST', headers, body: blob });
+    };
+
+    try {
+      let res = await doUpload(cleanKey.startsWith('sb_publishable_'));
+      if (res.status === 401 || res.status === 403) {
+        res = await doUpload(!cleanKey.startsWith('sb_publishable_'));
+      }
+      if (res.ok) {
+        return publicUrl;
+      }
+      const errText = await res.text().catch(() => '');
+      console.warn('[TradeAtlas Storage] Bucket upload unavailable, falling back to compressed inline image:', res.status, errText);
+      if (res.status === 404 || errText.includes('Bucket not found')) {
+        storageBucketFailedRef.current = true;
+      }
+      // Fallback: compact JPEG so JSON sync still works
+      const compact = await compressImageToBlobAndDataUrl(dataUrl, 960, 0.68);
+      return compact.dataUrl || dataUrl;
+    } catch (err) {
+      console.warn('[TradeAtlas Storage] Upload network error, using compressed fallback:', err);
+      return dataUrl;
+    }
   };
 
-  // Merge local and cloud trades so local notes/screenshots are never lost on startup pull
+  const prepareTradesForCloud = async (tradesList, cleanUrl, cleanKey) => {
+    const clean = (tradesList || []).filter((t) => !isPhantomMockTrade(t));
+    const prepared = [];
+    for (const t of clean) {
+      if (!Array.isArray(t.screenshots) || t.screenshots.length === 0) {
+        prepared.push(t);
+        continue;
+      }
+      const nextShots = [];
+      for (let idx = 0; idx < t.screenshots.length; idx++) {
+        const s = t.screenshots[idx];
+        if (!s) continue;
+        if (!s.url) {
+          nextShots.push(s);
+          continue;
+        }
+        const resolvedUrl = await uploadPhotoToSupabaseStorage(
+          s.url,
+          cleanUrl,
+          cleanKey,
+          `${t.ticketId || t.id || 'trade'}_${s.type || 'IMG'}_${idx}`
+        );
+        nextShots.push({ ...s, url: resolvedUrl || s.url });
+      }
+      prepared.push({ ...t, screenshots: nextShots });
+    }
+    return prepared;
+  };
+
+  // Merge screenshots per-item so non-empty HTTPS/Base64 URLs are NEVER overwritten by blank ''
+  const mergeScreenshotsSafely = (localShots = [], remoteShots = []) => {
+    const map = new Map();
+    const getShotKey = (s, idx) => s?.id || s?.filename || `${s?.type || 'IMG'}::${idx}`;
+
+    (remoteShots || []).forEach((s, idx) => {
+      if (!s) return;
+      map.set(getShotKey(s, idx), { ...s });
+    });
+
+    (localShots || []).forEach((s, idx) => {
+      if (!s) return;
+      const key = getShotKey(s, idx);
+      const prev = map.get(key);
+      if (!prev) {
+        map.set(key, { ...s });
+      } else {
+        const prevValid = isUsablePhotoUrl(prev.url);
+        const locValid = isUsablePhotoUrl(s.url);
+        const prevIsCloud = typeof prev.url === 'string' && prev.url.startsWith('https://');
+        const locIsCloud = typeof s.url === 'string' && s.url.startsWith('https://');
+        let bestUrl = prev.url || s.url || '';
+        if (locIsCloud) bestUrl = s.url;
+        else if (prevIsCloud) bestUrl = prev.url;
+        else if (locValid) bestUrl = s.url;
+        else if (prevValid) bestUrl = prev.url;
+        map.set(key, { ...prev, ...s, url: bestUrl });
+      }
+    });
+
+    return Array.from(map.values());
+  };
+
   const mergeLocalAndRemoteTrades = (localList, remoteList) => {
     const map = new Map();
     (remoteList || []).forEach((raw, idx) => {
@@ -1110,34 +1274,11 @@ return () => window.removeEventListener('crowevar-rbac-change', handleRbacChange
           merged.postAnalysis = rem.postAnalysis;
           merged.postTradeReview = rem.postTradeReview;
         }
-        const locShots = (loc.screenshots || []).filter((s) => s && s.url);
-        const remShots = (rem.screenshots || []).filter((s) => s && s.url);
-        if (remShots.length > locShots.length) {
-          merged.screenshots = rem.screenshots;
-        } else if (locShots.length > 0) {
-          merged.screenshots = loc.screenshots;
-        }
+        merged.screenshots = mergeScreenshotsSafely(loc.screenshots, rem.screenshots);
         map.set(key, merged);
       }
     });
     return Array.from(map.values());
-  };
-
-  const buildSupabaseHeaders = (cleanKey, includePrefer = false) => {
-    const hdrs = {
-      apikey: cleanKey,
-      'Content-Type': 'application/json',
-      Accept: 'application/json'
-    };
-    if (!cleanKey.startsWith('sb_')) {
-      hdrs.Authorization = `Bearer ${cleanKey}`;
-    } else {
-      hdrs.Authorization = `Bearer ${cleanKey}`;
-    }
-    if (includePrefer) {
-      hdrs.Prefer = 'resolution=merge-duplicates,return=minimal';
-    }
-    return hdrs;
   };
 
   const pullFromCloud = async (urlOverride = cloudUrl, keyOverride = cloudKey, silent = false) => {
@@ -1150,30 +1291,36 @@ return () => window.removeEventListener('crowevar-rbac-change', handleRbacChange
     }
     try {
       setCloudStatus('Syncing...');
-      let res = await fetch(`${cleanUrl}/rest/v1/journal_store?id=eq.master&select=*`, {
+      setCloudLastError('');
+
+      // Wait for local IndexedDB images FIRST so stripped localStorage never wins
+      const idbTrades = await readIdbTradesAsync();
+      const baseLocal =
+        typeof fullTradesVaultRef !== 'undefined' && Array.isArray(fullTradesVaultRef.current)
+          ? mergeLocalAndRemoteTrades(idbTrades, fullTradesVaultRef.current)
+          : mergeLocalAndRemoteTrades(idbTrades, trades);
+
+      const endpoint = `${cleanUrl}/rest/v1/journal_store?id=eq.master&select=*`;
+      let res = await fetch(endpoint, {
         method: 'GET',
-        headers: buildSupabaseHeaders(cleanKey, false)
+        headers: buildSupabaseHeaders(cleanKey, { omitBearer: cleanKey.startsWith('sb_publishable_') })
       });
-      if ((res.status === 401 || res.status === 403) && cleanKey.startsWith('sb_')) {
-        res = await fetch(`${cleanUrl}/rest/v1/journal_store?id=eq.master&select=*`, {
+      if (res.status === 401 || res.status === 403) {
+        res = await fetch(endpoint, {
           method: 'GET',
-          headers: { apikey: cleanKey, Accept: 'application/json' }
+          headers: buildSupabaseHeaders(cleanKey, { omitBearer: !cleanKey.startsWith('sb_publishable_') })
         });
       }
       if (!res.ok) {
         const errTxt = await res.text().catch(() => '');
-        throw new Error(`HTTP ${res.status} ${errTxt}`);
+        throw new Error(`GET HTTP ${res.status}: ${errTxt || res.statusText}`);
       }
       const rows = await res.json();
       if (Array.isArray(rows) && rows.length > 0) {
         const remote = rows[0];
         isPullingFromCloudRef.current = true;
-        const currentFullLocal =
-          typeof fullTradesVaultRef !== 'undefined' && Array.isArray(fullTradesVaultRef.current)
-            ? fullTradesVaultRef.current
-            : trades;
         const remoteTrades = Array.isArray(remote.trades) ? remote.trades : [];
-        const mergedAll = mergeLocalAndRemoteTrades(currentFullLocal, remoteTrades);
+        const mergedAll = mergeLocalAndRemoteTrades(baseLocal, remoteTrades);
 
         if (typeof fullTradesVaultRef !== 'undefined') {
           fullTradesVaultRef.current = mergedAll;
@@ -1199,23 +1346,32 @@ return () => window.removeEventListener('crowevar-rbac-change', handleRbacChange
 
         setCloudStatus('Synced');
         setLastSyncedAt(new Date().toLocaleTimeString());
-        if (!silent) showToast('â˜ï¸ Synced latest trades, notes & screenshots from Cloud!');
+        if (!silent) showToast('Synced latest trades, notes & photos from Cloud.');
 
-        // If local had newer trades/screenshots not yet in remote, push the merged state up
-        if (mergedAll.length > remoteTrades.length && (!rbac || rbac.canWriteData)) {
+        // If local IndexedDB has photos that are blank or still Base64 in remote, migrate them up once
+        const remoteHasMissingOrInlinePhotos = remoteTrades.some((rt) =>
+          (rt.screenshots || []).some((s) => !s?.url || String(s.url).startsWith('data:image/'))
+        );
+        const localHasPhotos = mergedAll.some((lt) =>
+          (lt.screenshots || []).some((s) => isUsablePhotoUrl(s?.url))
+        );
+        if ((mergedAll.length > remoteTrades.length || (localHasPhotos && remoteHasMissingOrInlinePhotos)) && (!rbac || rbac.canWriteData)) {
           setTimeout(() => {
             pushToCloud(cleanUrl, cleanKey, mergedAll, profiles, recycleBin, true);
-          }, 600);
+          }, 800);
         }
       } else {
-        await pushToCloud(cleanUrl, cleanKey, trades, profiles, recycleBin, true);
+        await pushToCloud(cleanUrl, cleanKey, baseLocal, profiles, recycleBin, true);
       }
       setCloudInitialLoaded(true);
     } catch (err) {
-      console.error('Cloud pull error:', err);
+      const msg = err?.message || 'Unknown pull failure';
+      console.error('[TradeAtlas Cloud Pull Error]', err);
+      window.__CROWEVAR_LAST_SYNC_ERROR__ = msg;
+      setCloudLastError(msg);
       setCloudStatus('Error');
       setCloudInitialLoaded(true);
-      if (!silent) showToast(`âš ï¸ Cloud Pull Error: ${err.message}`);
+      if (!silent) showToast(`Cloud Pull Failed: ${msg}`);
     }
   };
 
@@ -1239,36 +1395,34 @@ return () => window.removeEventListener('crowevar-rbac-change', handleRbacChange
 
     try {
       setCloudStatus('Syncing...');
-      let masterTrades = tradesPayload;
-      if (
-        typeof fullTradesVaultRef !== 'undefined' &&
-        Array.isArray(fullTradesVaultRef.current) &&
-        fullTradesVaultRef.current.length >= tradesPayload.length
-      ) {
-        masterTrades = mergeLocalAndRemoteTrades(tradesPayload, fullTradesVaultRef.current);
+      setCloudLastError('');
+
+      // Always hydrate from IndexedDB before pushing so stripped localStorage never overwrites real photos
+      const idbTrades = await readIdbTradesAsync();
+      let masterTrades = mergeLocalAndRemoteTrades(tradesPayload, idbTrades);
+      if (typeof fullTradesVaultRef !== 'undefined' && Array.isArray(fullTradesVaultRef.current)) {
+        masterTrades = mergeLocalAndRemoteTrades(masterTrades, fullTradesVaultRef.current);
         fullTradesVaultRef.current = masterTrades;
       }
 
-      // Compress Base64 screenshots so the POST body stays small and fast
-      const optimizedTrades = await prepareTradesForCloud(masterTrades);
+      // Upload Base64 screenshots to Supabase Storage (trade-photos) and store lightweight HTTPS URLs
+      const optimizedTrades = await prepareTradesForCloud(masterTrades, cleanUrl, cleanKey);
 
-      const sendUpsert = async (bodyObj, omitBearer = false) => {
-        const headers = omitBearer
-          ? {
-              apikey: cleanKey,
-              'Content-Type': 'application/json',
-              Prefer: 'resolution=merge-duplicates,return=minimal'
-            }
-          : buildSupabaseHeaders(cleanKey, true);
+      // Update local state/IndexedDB with permanent HTTPS URLs so localStorage never overflows 5MB again
+      if (typeof fullTradesVaultRef !== 'undefined') {
+        fullTradesVaultRef.current = optimizedTrades;
+      }
+      idbSaveTrades(optimizedTrades);
 
-        return fetch(`${cleanUrl}/rest/v1/journal_store?on_conflict=id`, {
+      const endpoint = `${cleanUrl}/rest/v1/journal_store?on_conflict=id`;
+      const sendUpsert = (bodyObj, omitBearer) =>
+        fetch(endpoint, {
           method: 'POST',
-          headers,
+          headers: buildSupabaseHeaders(cleanKey, { includePrefer: true, omitBearer }),
           body: JSON.stringify(bodyObj)
         });
-      };
 
-      const fullPayload = {
+      const payload = {
         id: 'master',
         trades: optimizedTrades,
         profiles: profilesPayload,
@@ -1276,49 +1430,41 @@ return () => window.removeEventListener('crowevar-rbac-change', handleRbacChange
         updated_at: new Date().toISOString()
       };
 
-      let res = await sendUpsert(fullPayload, false);
+      const defaultOmitBearer = cleanKey.startsWith('sb_publishable_');
+      let res = await sendUpsert(payload, defaultOmitBearer);
 
-      // Fallback 1: If sb_publishable_ key rejected Bearer header, retry with apikey only
-      if ((res.status === 401 || res.status === 403) && cleanKey.startsWith('sb_')) {
-        res = await sendUpsert(fullPayload, true);
+      if (res.status === 401 || res.status === 403) {
+        res = await sendUpsert(payload, !defaultOmitBearer);
       }
 
-      // Fallback 2: If payload still too large (413) or schema column mismatch (400), retry with stronger image compression
-      if (!res.ok) {
-        const superCompressedTrades = await Promise.all(
-          optimizedTrades.map(async (t) => ({
-            ...t,
-            screenshots: await Promise.all(
-              (t.screenshots || []).map(async (s) => ({
-                ...s,
-                url: s?.url ? await compressDataUrl(s.url, 800, 0.6) : ''
-              }))
-            )
-          }))
-        );
-        res = await sendUpsert(
-          {
-            id: 'master',
-            trades: superCompressedTrades,
-            profiles: profilesPayload,
-            trash: trashPayload
-          },
-          false
-        );
+      // If schema lacks updated_at column (HTTP 400 PGRST204), retry with core columns only
+      if (res.status === 400) {
+        const errBody = await res.clone().text().catch(() => '');
+        if (errBody.includes('PGRST204') || errBody.includes('column')) {
+          res = await sendUpsert(
+            { id: 'master', trades: optimizedTrades, profiles: profilesPayload, trash: trashPayload },
+            defaultOmitBearer
+          );
+        }
       }
 
       if (!res.ok) {
         const errTxt = await res.text().catch(() => '');
-        throw new Error(`HTTP ${res.status}: ${errTxt}`);
+        throw new Error(`POST HTTP ${res.status}: ${errTxt || res.statusText}`);
       }
 
       setCloudStatus('Synced');
+      setCloudLastError('');
       setLastSyncedAt(new Date().toLocaleTimeString());
-      if (!silent) showToast('â˜ï¸ All trades, notes & screenshots synced to Cloud!');
+      window.__CROWEVAR_LAST_SYNC_ERROR__ = '';
+      if (!silent) showToast('All trades, notes & cloud photo URLs synced!');
     } catch (err) {
-      console.error('Cloud push error:', err);
+      const msg = err?.message || 'Unknown push failure';
+      console.error('[TradeAtlas Cloud Push Error]', err);
+      window.__CROWEVAR_LAST_SYNC_ERROR__ = msg;
+      setCloudLastError(msg);
       setCloudStatus('Error');
-      if (!silent) showToast(`âš ï¸ Cloud Push Error: ${err.message}`);
+      showToast(`Cloud Sync Failed: ${msg}`);
     }
   };
 
@@ -1340,7 +1486,7 @@ return () => window.removeEventListener('crowevar-rbac-change', handleRbacChange
     if (rbac && !rbac.canWriteData) return;
     const timer = setTimeout(() => {
       pushToCloud(cloudUrl, cloudKey, trades, profiles, recycleBin, true);
-    }, 900);
+    }, 1000);
     return () => clearTimeout(timer);
   }, [trades, profiles, recycleBin, cloudInitialLoaded]);
 
@@ -1923,7 +2069,7 @@ return () => window.removeEventListener('crowevar-rbac-change', handleRbacChange
                     className="bg-transparent text-slate-100 font-mono font-bold focus:outline-none cursor-pointer pr-2 w-full max-w-[230px] sm:max-w-none truncate"
                   >
                     <option value="UNIFIED::ALL" className="bg-[#0d1326]">
-                      Unified View â€” All Accounts Combined
+                      Unified View — All Accounts Combined
                     </option>
                     {['Stage 1', 'Stage 2', 'Funded Account', 'Live Personal', 'Demo Account'].map((stg) => (
                       <optgroup
@@ -1939,7 +2085,7 @@ return () => window.removeEventListener('crowevar-rbac-change', handleRbacChange
                               value={`${stg}::${a}`}
                               className="bg-[#0d1326] text-slate-100"
                             >
-                              {a} â€” {stg} ({m.firm} â€¢ {m.size} â€¢ {m.platform})
+                              {a} — {stg} ({m.firm} • {m.size} • {m.platform})
                             </option>
                           );
                         })}
@@ -2130,7 +2276,7 @@ return () => window.removeEventListener('crowevar-rbac-change', handleRbacChange
             <div className={`text-2xl font-extrabold mt-2 mb-1 ${metrics.netPnl >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
               {metrics.netPnl >= 0 ? `+$${metrics.netPnl.toFixed(2)}` : `-$${Math.abs(metrics.netPnl).toFixed(2)}`}
             </div>
-            <div className="text-xs text-slate-400">Gross W: +${metrics.grossProfit.toFixed(2)} â€¢ L: -${metrics.grossLoss.toFixed(2)}</div>
+            <div className="text-xs text-slate-400">Gross W: +${metrics.grossProfit.toFixed(2)} • L: -${metrics.grossLoss.toFixed(2)}</div>
           </div>
 
           <div className="bg-[#090d1a]/90 border border-slate-800/80 rounded-2xl p-5">
@@ -2144,13 +2290,13 @@ return () => window.removeEventListener('crowevar-rbac-change', handleRbacChange
           <div className="bg-[#090d1a]/90 border border-slate-800/80 rounded-2xl p-5">
             <span className="text-xs font-semibold uppercase tracking-wider text-slate-400">PROFIT FACTOR</span>
             <div className="text-2xl font-extrabold text-amber-400 mt-2 mb-1">{metrics.profitFactor.toFixed(2)}</div>
-            <div className="text-xs text-slate-400">Avg W: +${metrics.avgWin.toFixed(2)} â€¢ Avg L: -${metrics.avgLoss.toFixed(2)}</div>
+            <div className="text-xs text-slate-400">Avg W: +${metrics.avgWin.toFixed(2)} • Avg L: -${metrics.avgLoss.toFixed(2)}</div>
           </div>
 
           <div className="bg-[#090d1a]/90 border border-slate-800/80 rounded-2xl p-5">
             <span className="text-xs font-semibold uppercase tracking-wider text-slate-400">EXECUTIONS &amp; PLATFORM</span>
             <div className="text-2xl font-extrabold text-emerald-400 mt-2 mb-1">{metrics.totalClosed} Closed</div>
-            <div className="text-xs text-cyan-300 font-mono">{firm} â€¢ {activePlatform}</div>
+            <div className="text-xs text-cyan-300 font-mono">{firm} • {activePlatform}</div>
           </div>
         </section>
 
@@ -2181,7 +2327,7 @@ return () => window.removeEventListener('crowevar-rbac-change', handleRbacChange
                     ${maxUsed.toFixed(2)} Used
                   </div>
                   <div className="flex items-center justify-between text-xs text-slate-400 mb-2.5">
-                    <span>Cap: ${maxCap.toFixed(2)} â€¢ Breach: ${(accountSize - maxCap).toLocaleString()}</span>
+                    <span>Cap: ${maxCap.toFixed(2)} • Breach: ${(accountSize - maxCap).toLocaleString()}</span>
                     <span className="text-emerald-400 font-semibold">
                       ${maxRem.toFixed(2)} Remaining
                     </span>
@@ -2196,7 +2342,7 @@ return () => window.removeEventListener('crowevar-rbac-change', handleRbacChange
                     <div className="flex justify-between items-center text-[10px] text-slate-400">
                       <span>Drawdown Buffer</span>
                       <span className="font-mono font-semibold text-emerald-400">
-                        {maxPct.toFixed(1)}% Used â€¢ {maxSafePct.toFixed(1)}% Safe
+                        {maxPct.toFixed(1)}% Used • {maxSafePct.toFixed(1)}% Safe
                       </span>
                     </div>
                   </div>
@@ -2242,7 +2388,7 @@ return () => window.removeEventListener('crowevar-rbac-change', handleRbacChange
                   <div className="flex justify-between items-center">
                     <span className="text-xs font-bold text-white">DAILY LOSS (5%)</span>
                     <span className={`text-[10px] font-bold ${dailyUsed >= dailyCap ? 'text-rose-400' : 'text-emerald-400'}`}>
-                      {dailyUsed >= dailyCap ? 'âœ• Breached' : 'âœ“ Passing'}
+                      {dailyUsed >= dailyCap ? '✕ Breached' : '✓ Passing'}
                     </span>
                   </div>
                   <div className={`text-xl font-extrabold mt-2 mb-1 ${dailyUsed > 0 ? 'text-rose-400' : 'text-white'}`}>
@@ -2264,7 +2410,7 @@ return () => window.removeEventListener('crowevar-rbac-change', handleRbacChange
                     <div className="flex justify-between items-center text-[10px] text-slate-400">
                       <span>Daily Risk Buffer</span>
                       <span className="font-mono font-semibold text-emerald-400">
-                        {dailyPct.toFixed(1)}% Used â€¢ {dailySafePct.toFixed(1)}% Safe
+                        {dailyPct.toFixed(1)}% Used • {dailySafePct.toFixed(1)}% Safe
                       </span>
                     </div>
                   </div>
@@ -2305,7 +2451,7 @@ return () => window.removeEventListener('crowevar-rbac-change', handleRbacChange
               </div>
             </div>
             <div className="bg-[#090d1a]/90 border border-slate-800/80 rounded-2xl p-5">
-              <div className="flex justify-between"><span className="text-xs font-bold text-white">TRADING DAYS</span><span className="text-[10px] text-emerald-400 font-bold">{metrics.uniqueDays >= 2 ? 'âœ“ Passed' : 'In Progress'}</span></div>
+              <div className="flex justify-between"><span className="text-xs font-bold text-white">TRADING DAYS</span><span className="text-[10px] text-emerald-400 font-bold">{metrics.uniqueDays >= 2 ? '✓ Passed' : 'In Progress'}</span></div>
               <div className="text-xl font-extrabold text-emerald-400 mt-2 mb-1">{metrics.uniqueDays} Days</div>
               <div className="text-xs text-slate-400">Min 2 Days Required</div>
             </div>
@@ -2319,7 +2465,7 @@ return () => window.removeEventListener('crowevar-rbac-change', handleRbacChange
               <div className="p-2.5 rounded-xl bg-cyan-500/10 border border-cyan-500/30 text-cyan-400"><CalendarIcon className="w-5 h-5" /></div>
               <div>
                 <h2 className="text-base font-bold text-white">
-                  Performance &amp; Execution Analytics â€” Account #{activeAccountNumber}
+                  Performance &amp; Execution Analytics — Account #{activeAccountNumber}
                 </h2>
                 <p className="text-xs text-slate-400">Use Month/Year controls or click any Available Data Month pill below.</p>
               </div>
@@ -2355,7 +2501,7 @@ return () => window.removeEventListener('crowevar-rbac-change', handleRbacChange
                 onClick={() => { setSelectedCalendarDay(null); setSelectedYearMonth((prev) => (prev === 'ALL' ? (availableMonthsInfo[availableMonthsInfo.length - 1]?.ym || '2026-10') : 'ALL')); }}
                 className={`px-3 py-1.5 rounded-xl text-xs font-bold border ${selectedYearMonth === 'ALL' ? 'bg-cyan-500 text-slate-950 border-cyan-400' : 'bg-[#0d1326] text-slate-300 border-slate-700'}`}
               >
-                {selectedYearMonth === 'ALL' ? 'âœ“ All Months Active' : 'View All Months'}
+                {selectedYearMonth === 'ALL' ? '✓ All Months Active' : 'View All Months'}
               </button>
             </div>
 
@@ -2454,7 +2600,7 @@ return () => window.removeEventListener('crowevar-rbac-change', handleRbacChange
           <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
             <div>
               <h2 className="text-base font-bold text-white">Execution Journal &amp; Trade Ledger ({filteredTrades.length} Trades)</h2>
-              <p className="text-xs text-slate-400">Click any row to review Pre/Post-Trade notes &amp; side-by-side screenshots, or click the Pencil icon (âœ) to edit.</p>
+              <p className="text-xs text-slate-400">Click any row to review Pre/Post-Trade notes &amp; side-by-side screenshots, or click the Pencil icon (✏) to edit.</p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <input type="text" placeholder="Search symbol, ticket, notes..." value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} className="bg-[#0d1326] border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-white" />
@@ -2532,7 +2678,7 @@ return () => window.removeEventListener('crowevar-rbac-change', handleRbacChange
                     : 'text-slate-400'
                 }`}
               >
-                ðŸ“± Cards ({filteredTrades.length})
+                ðŸ"± Cards ({filteredTrades.length})
               </button>
               <button
                 type="button"
@@ -2543,7 +2689,7 @@ return () => window.removeEventListener('crowevar-rbac-change', handleRbacChange
                     : 'text-slate-400'
                 }`}
               >
-                ðŸ“‹ Full Table
+                ðŸ"‹ Full Table
               </button>
             </div>
           </div>
@@ -2590,11 +2736,11 @@ return () => window.removeEventListener('crowevar-rbac-change', handleRbacChange
                                   : 'bg-rose-950 text-rose-300 border border-rose-500/30'
                               }`}
                             >
-                              {t.side} â€¢ {t.lots ?? 1}L
+                              {t.side} • {t.lots ?? 1}L
                             </span>
                           </div>
                           <div className="text-[11px] text-slate-400 mt-0.5">
-                            {t.stage} â€¢ Acct #{t.accountNumber} â€¢ {t.execDate}
+                            {t.stage} • Acct #{t.accountNumber} • {t.execDate}
                           </div>
                         </div>
 
@@ -2623,7 +2769,7 @@ return () => window.removeEventListener('crowevar-rbac-change', handleRbacChange
                                 : 'bg-cyan-500/20 text-cyan-300'
                             }`}
                           >
-                            {t.status === 'W' ? 'âœ“ Won' : t.status === 'L' ? 'âœ• Lost' : 'â—‰ Open'}
+                            {t.status === 'W' ? '✓ Won' : t.status === 'L' ? '✕ Lost' : '◉ Open'}
                           </span>
                         </div>
                       </div>
@@ -2652,7 +2798,7 @@ return () => window.removeEventListener('crowevar-rbac-change', handleRbacChange
                           </span>
                           {shots.length > 0 && (
                             <span className="px-2 py-0.5 rounded bg-indigo-950 text-indigo-300 border border-indigo-500/30 text-[10px] font-semibold">
-                              ðŸ“¸ {shots.length} Photo{shots.length > 1 ? 's' : ''}
+                              ðŸ"¸ {shots.length} Photo{shots.length > 1 ? 's' : ''}
                             </span>
                           )}
                         </div>
@@ -2716,7 +2862,7 @@ return () => window.removeEventListener('crowevar-rbac-change', handleRbacChange
                     <tr key={t.id} onClick={() => { setReviewTradeId(t.id); setReviewModalOpen(true); }} className="hover:bg-[#0e192d] transition cursor-pointer">
                       <td className="py-3.5 px-3">
                         <span className="font-bold text-indigo-300">{t.stage}</span>
-                        <div className="font-mono text-[10px] text-amber-300">Acct #{t.accountNumber} â€¢ #{t.ticketId}</div>
+                        <div className="font-mono text-[10px] text-amber-300">Acct #{t.accountNumber} • #{t.ticketId}</div>
                       </td>
                       <td className="py-3.5 px-3 font-mono text-[11px] text-slate-300">{t.execDate?.replace('T', ' ')}</td>
                       <td className="py-3.5 px-3">
@@ -2725,15 +2871,15 @@ return () => window.removeEventListener('crowevar-rbac-change', handleRbacChange
                       </td>
                       <td className="py-3.5 px-3">
                             <span className={"px-2.5 py-1 rounded-full text-[11px] font-bold " + (t.status === "W" ? "bg-emerald-500/15 text-emerald-400" : t.status === "L" ? "bg-rose-500/15 text-rose-400" : "bg-cyan-500/15 text-cyan-400")}>
-                          {t.status === 'W' ? 'âœ“ Won' : t.status === 'L' ? 'âœ• Lost' : 'â—‰ Open'}
+                          {t.status === 'W' ? '✓ Won' : t.status === 'L' ? '✕ Lost' : '◉ Open'}
                         </span>
                       </td>
                       <td className={`py-3.5 px-3 font-bold ${t.status === 'O' ? 'text-cyan-400' : t.profit >= t.loss ? 'text-emerald-400' : 'text-rose-400'}`}>
                         {t.status === 'O' ? 'Pending' : t.profit >= t.loss ? `+$${(t.profit - t.loss).toFixed(2)}` : `-$${Math.abs(t.profit - t.loss).toFixed(2)}`}
                       </td>
                       <td className="py-3.5 px-3 space-x-1">
-                        {entryShots.length > 0 && <span className="px-2 py-0.5 rounded bg-cyan-950 text-cyan-300 text-[10px] border border-cyan-500/30">ðŸ“· Entry ({entryShots.length})</span>}
-                        {resultShots.length > 0 && <span className="px-2 py-0.5 rounded bg-emerald-950 text-emerald-300 text-[10px] border border-emerald-500/30">ðŸ“Š Result ({resultShots.length})</span>}
+                        {entryShots.length > 0 && <span className="px-2 py-0.5 rounded bg-cyan-950 text-cyan-300 text-[10px] border border-cyan-500/30">ðŸ"· Entry ({entryShots.length})</span>}
+                        {resultShots.length > 0 && <span className="px-2 py-0.5 rounded bg-emerald-950 text-emerald-300 text-[10px] border border-emerald-500/30">📊 Result ({resultShots.length})</span>}
                         {entryShots.length === 0 && resultShots.length === 0 && <span className="text-slate-600 italic">None</span>}
                       </td>
                       <td className="py-3.5 px-3 max-w-xs space-y-1">
@@ -2768,8 +2914,8 @@ return () => window.removeEventListener('crowevar-rbac-change', handleRbacChange
           <div className="bg-[#090d1a] border border-cyan-500/60 rounded-3xl max-w-5xl w-full p-6 space-y-5 my-6 max-h-[92vh] overflow-y-auto text-xs">
             <div className="flex items-center justify-between border-b border-slate-800 pb-3">
               <div>
-                <h3 className="text-lg font-extrabold text-white">Trade Review â€” #{currentReviewTrade.ticketId} ({currentReviewTrade.symbol})</h3>
-                <p className="text-slate-400">Account #{currentReviewTrade.accountNumber} â€¢ {currentReviewTrade.stage}</p>
+                <h3 className="text-lg font-extrabold text-white">Trade Review — #{currentReviewTrade.ticketId} ({currentReviewTrade.symbol})</h3>
+                <p className="text-slate-400">Account #{currentReviewTrade.accountNumber} • {currentReviewTrade.stage}</p>
               </div>
               <button onClick={() => setReviewModalOpen(false)} className="p-2 rounded-xl bg-slate-800 text-slate-300"><X className="w-5 h-5" /></button>
             </div>
@@ -2781,11 +2927,11 @@ return () => window.removeEventListener('crowevar-rbac-change', handleRbacChange
                 return (
                   <div key={typeKey} className="bg-[#0b1020] border border-slate-800 rounded-2xl p-4 space-y-2">
                     <span className={`font-bold ${typeKey === 'ENTRY' ? 'text-cyan-300' : 'text-emerald-300'}`}>
-                      {typeKey === 'ENTRY' ? 'ðŸ“ˆ Entry Screenshot (Setup)' : 'ðŸ“Š Result Screenshot (Outcome)'}
+                      {typeKey === 'ENTRY' ? '📈 Entry Screenshot (Setup)' : '📊 Result Screenshot (Outcome)'}
                     </span>
                     <div className="aspect-video bg-black/60 rounded-xl overflow-hidden border border-slate-800 flex items-center justify-center p-2">
                       {!latest ? (
-                        <span className="text-slate-500 italic">No {typeKey} screenshot attached â€” click Edit Trade below to upload</span>
+                        <span className="text-slate-500 italic">No {typeKey} screenshot attached — click Edit Trade below to upload</span>
                       ) : latest.url ? (
                         <img src={latest.url} alt={latest.filename} className="w-full h-full object-cover rounded-lg cursor-zoom-in" onClick={() => setLightboxImage(latest)} />
                       ) : (
@@ -2844,9 +2990,9 @@ return () => window.removeEventListener('crowevar-rbac-change', handleRbacChange
               {/* 2. Status */}
               <div className="grid grid-cols-3 gap-2.5">
                 {[
-                  { k: 'W', l: 'âœ“ Won (W)', c: 'border-emerald-500 bg-emerald-950/40 text-emerald-300' },
-                  { k: 'L', l: 'âœ• Lost (L)', c: 'border-rose-500 bg-rose-950/40 text-rose-300' },
-                  { k: 'O', l: 'â—‰ Open / Active (O)', c: 'border-cyan-500 bg-cyan-950/40 text-cyan-300' }
+                  { k: 'W', l: '✓ Won (W)', c: 'border-emerald-500 bg-emerald-950/40 text-emerald-300' },
+                  { k: 'L', l: '✕ Lost (L)', c: 'border-rose-500 bg-rose-950/40 text-rose-300' },
+                  { k: 'O', l: '◉ Open / Active (O)', c: 'border-cyan-500 bg-cyan-950/40 text-cyan-300' }
                 ].map((st) => (
                   <button
                     key={st.k}
@@ -2970,7 +3116,7 @@ return () => window.removeEventListener('crowevar-rbac-change', handleRbacChange
                               <span
                                 key={hint}
                                 onClick={() => {
-                                  const prefix = preTechText ? `${preTechText}\nâ€¢ ${hint}: ` : `â€¢ ${hint}: `;
+                                  const prefix = preTechText ? `${preTechText}\n• ${hint}: ` : `• ${hint}: `;
                                   updatePreField({ technicalNotes: prefix });
                                 }}
                                 className="px-2 py-0.5 rounded bg-[#0b1326] hover:bg-cyan-950/60 border border-slate-800 hover:border-cyan-500/40 text-cyan-200 cursor-pointer transition"
@@ -2987,7 +3133,7 @@ return () => window.removeEventListener('crowevar-rbac-change', handleRbacChange
                           value={preTechText}
                           onChange={(e) => updatePreField({ technicalNotes: e.target.value })}
                           placeholder={
-                            'Document WHY this trade has an edge:\nâ€¢ Market structure, trend direction & HTF bias\nâ€¢ Key S/R & liquidity sweep zones\nâ€¢ Entry model, confluences & R:R assessment\nâ€¢ Stop-loss logic, target logic & invalidation conditions...'
+                            'Document WHY this trade has an edge:\n• Market structure, trend direction & HTF bias\n• Key S/R & liquidity sweep zones\n• Entry model, confluences & R:R assessment\n• Stop-loss logic, target logic & invalidation conditions...'
                           }
                           className="w-full bg-[#050811] border border-cyan-500/35 focus:border-cyan-400 rounded-xl p-3 text-white text-xs placeholder:text-slate-500 focus:outline-none leading-relaxed"
                         />
@@ -3085,7 +3231,7 @@ return () => window.removeEventListener('crowevar-rbac-change', handleRbacChange
                               }
                             >
                               <span>Following Plan?</span>
-                              <span>{followingPlan ? 'YES âœ“' : 'NO âœ•'}</span>
+                              <span>{followingPlan ? 'YES ✓' : 'NO ✕'}</span>
                             </button>
 
                             <button
@@ -3099,7 +3245,7 @@ return () => window.removeEventListener('crowevar-rbac-change', handleRbacChange
                               }
                             >
                               <span>FOMO Present?</span>
-                              <span>{fomoPresent ? 'YES âš ï¸' : 'NO'}</span>
+                              <span>{fomoPresent ? 'YES ⚠ ï¸' : 'NO'}</span>
                             </button>
 
                             <button
@@ -3113,7 +3259,7 @@ return () => window.removeEventListener('crowevar-rbac-change', handleRbacChange
                               }
                             >
                               <span>Revenge Trade?</span>
-                              <span>{revengePresent ? 'YES âš ï¸' : 'NO'}</span>
+                              <span>{revengePresent ? 'YES ⚠ ï¸' : 'NO'}</span>
                             </button>
 
                             <button
@@ -3127,7 +3273,7 @@ return () => window.removeEventListener('crowevar-rbac-change', handleRbacChange
                               }
                             >
                               <span>Forcing Trade?</span>
-                              <span>{urgeToForce ? 'YES âš ï¸' : 'NO'}</span>
+                              <span>{urgeToForce ? 'YES ⚠ ï¸' : 'NO'}</span>
                             </button>
                           </div>
                         </div>
@@ -3137,7 +3283,7 @@ return () => window.removeEventListener('crowevar-rbac-change', handleRbacChange
                           value={preBehavText}
                           onChange={(e) => updatePreField({ behavioralNotes: e.target.value })}
                           placeholder={
-                            'Describe what you are thinking & feeling before entry:\nâ€¢ Current emotional state, mental clarity & focus\nâ€¢ Any urge to force a trade or external influences?'
+                            'Describe what you are thinking & feeling before entry:\n• Current emotional state, mental clarity & focus\n• Any urge to force a trade or external influences?'
                           }
                           className="w-full bg-[#050811] border border-amber-500/35 focus:border-amber-400 rounded-xl p-3 text-white text-xs placeholder:text-slate-500 focus:outline-none leading-relaxed"
                         />
@@ -3342,7 +3488,7 @@ return () => window.removeEventListener('crowevar-rbac-change', handleRbacChange
                                       : 'bg-rose-950/40 border-rose-500/50 text-rose-300')
                                   }
                                 >
-                                  {chk.val ? 'â˜‘ ' : 'â˜ '}
+                                  {chk.val ? '☑ ' : '☐ '}
                                   {chk.label}
                                 </button>
                               ))}
@@ -3354,7 +3500,7 @@ return () => window.removeEventListener('crowevar-rbac-change', handleRbacChange
                             value={postTechText}
                             onChange={(e) => updatePostField({ technicalNotes: e.target.value })}
                             placeholder={
-                              'Technical execution & outcome review:\nâ€¢ Market behavior vs. expected behavior\nâ€¢ What worked well technically & what was missed?\nâ€¢ Lessons learned & technical adjustments for future setups...'
+                              'Technical execution & outcome review:\n• Market behavior vs. expected behavior\n• What worked well technically & what was missed?\n• Lessons learned & technical adjustments for future setups...'
                             }
                             className="w-full bg-[#050811] border border-indigo-500/35 focus:border-indigo-400 rounded-xl p-3 text-white text-xs placeholder:text-slate-500 focus:outline-none leading-relaxed"
                           />
@@ -3453,7 +3599,7 @@ return () => window.removeEventListener('crowevar-rbac-change', handleRbacChange
                                         : 'bg-[#0b1122] border-slate-800 text-slate-400 hover:text-white')
                                     }
                                   >
-                                    {active ? 'âš ï¸ ' : '+ '}
+                                    {active ? '⚠ ï¸ ' : '+ '}
                                     {bTag}
                                   </button>
                                 );
@@ -3466,7 +3612,7 @@ return () => window.removeEventListener('crowevar-rbac-change', handleRbacChange
                             value={postBehavText}
                             onChange={(e) => updatePostField({ behavioralNotes: e.target.value })}
                             placeholder={
-                              'Review psychological performance during the trade:\nâ€¢ Did emotions influence stop-loss, targets, early exit, or hesitation?\nâ€¢ Cognitive biases, emotional triggers, or discipline observations...'
+                              'Review psychological performance during the trade:\n• Did emotions influence stop-loss, targets, early exit, or hesitation?\n• Cognitive biases, emotional triggers, or discipline observations...'
                             }
                             className="w-full bg-[#050811] border border-rose-500/35 focus:border-rose-400 rounded-xl p-3 text-white text-xs placeholder:text-slate-500 focus:outline-none leading-relaxed"
                           />
@@ -3482,12 +3628,12 @@ return () => window.removeEventListener('crowevar-rbac-change', handleRbacChange
                             </span>
                             {isGoodProcessLoss && (
                               <span className="px-2.5 py-1 rounded-lg bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 font-bold text-[11px]">
-                                âœ“ Successful Process Trade (Followed Plan Despite Loss)
+                                ✓ Successful Process Trade (Followed Plan Despite Loss)
                               </span>
                             )}
                             {isRuleBrokenWin && (
                               <span className="px-2.5 py-1 rounded-lg bg-rose-500/20 border border-rose-500/40 text-rose-300 font-bold text-[11px]">
-                                âš ï¸ Failed Process Trade (Profitable Outcome, Broken Process Rules)
+                                ⚠ ï¸ Failed Process Trade (Profitable Outcome, Broken Process Rules)
                               </span>
                             )}
                           </div>
@@ -3934,7 +4080,7 @@ return () => window.removeEventListener('crowevar-rbac-change', handleRbacChange
                               ? `+$${(Number(t.profit) - Number(t.loss)).toFixed(2)}`
                               : `-$${Math.abs(Number(t.profit) - Number(t.loss)).toFixed(2)}`}
                           </strong>{' '}
-                          â€¢ Deleted: {t.deletedDate || 'Recently'}
+                          • Deleted: {t.deletedDate || 'Recently'}
                         </div>
                       </div>
 
@@ -3992,7 +4138,7 @@ return () => window.removeEventListener('crowevar-rbac-change', handleRbacChange
           <div className="bg-[#090d1a] border border-cyan-500/50 rounded-3xl max-w-lg w-full p-6 space-y-4 text-xs shadow-[0_0_50px_rgba(6,182,212,0.25)]">
             <div className="flex justify-between items-center border-b border-slate-800 pb-3">
               <div>
-                <h3 className="text-base font-extrabold text-white">â˜ï¸ Cloud Database Sync (Supabase)</h3>
+                <h3 className="text-base font-extrabold text-white">☐ï¸ Cloud Database Sync (Supabase)</h3>
                 <p className="text-[11px] text-slate-400 mt-0.5">
                   Sync all trades, Pre/Post-Trade notes, and screenshots across all your devices.
                 </p>
@@ -4006,7 +4152,7 @@ return () => window.removeEventListener('crowevar-rbac-change', handleRbacChange
               <div>
                 <span className="text-slate-400 block text-[10px] uppercase">SYNC STATUS</span>
                 <strong className={cloudStatus === 'Synced' ? 'text-emerald-400 text-sm' : cloudStatus === 'Error' ? 'text-rose-400 text-sm' : 'text-amber-300 text-sm'}>
-                  {cloudStatus} {lastSyncedAt ? `â€¢ Last synced at ${lastSyncedAt}` : ''}
+                  {cloudStatus} {lastSyncedAt ? `• Last synced at ${lastSyncedAt}` : ''}
                 </strong>
               </div>
               <div className="flex gap-2">
@@ -4015,14 +4161,14 @@ return () => window.removeEventListener('crowevar-rbac-change', handleRbacChange
                   onClick={() => pullFromCloud(cloudUrl, cloudKey, false)}
                   className="px-3 py-1.5 rounded-xl bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-500/40 text-cyan-300 font-bold"
                 >
-                  â¬‡ Pull from Cloud
+                  ⬇ Pull from Cloud
                 </button>
                 <button
                   type="button"
                   onClick={() => pushToCloud(cloudUrl, cloudKey, trades, profiles, recycleBin, false)}
                   className="px-3 py-1.5 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 text-emerald-300 font-bold"
                 >
-                  â¬† Push to Cloud
+                  ⬆ Push to Cloud
                 </button>
               </div>
             </div>
